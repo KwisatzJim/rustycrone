@@ -16,7 +16,14 @@ Download the Developer ID–signed and Apple-notarized macOS Apple silicon DMG/Z
 - Use the system administrator dialog for root access. Passwords are never collected or stored by the app.
 - Preserve comments, environment settings, and other entries when changing a selected job.
 
-Complex expressions remain visible and can be deleted after confirmation, but the form only edits its supported schedule types. This app manages per-user crontabs; it does not edit `/etc/crontab`, `/etc/cron.d`, launchd jobs, or systemd timers.
+Existing schedules can use three-letter month or weekday names, such as `JAN` and
+`MON`, in either case. A weekly job with a single named weekday can be edited in
+the form. Changing only its command preserves the original schedule spelling
+and spacing. Month-specific jobs, named lists and ranges, and other schedules
+outside the form stay visible and can be deleted after confirmation. Support
+for named lists and ranges depends on the installed cron implementation.
+
+This app manages per-user crontabs. It does not edit `/etc/crontab`, `/etc/cron.d`, launchd jobs, or systemd timers.
 
 ## Development
 
@@ -84,7 +91,7 @@ npm test
 npm run build:check
 ```
 
-These check JavaScript syntax, Rust formatting and Clippy warnings, run 12 Rust tests and five simulated-interface tests, and build the desktop app without an installer. Tests never modify real crontabs or request administrator access.
+These check JavaScript syntax, Rust formatting and Clippy warnings, run the Rust and simulated-interface tests, and build the desktop app without an installer. Tests never modify real crontabs or request administrator access.
 
 The macOS and Ubuntu GitHub workflow runs these checks on pushes and pull requests. It does not publish releases or install cron jobs.
 

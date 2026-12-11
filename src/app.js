@@ -8,24 +8,40 @@ let loadedText = null;
 let pendingEntry = null;
 let deletionIndex = null;
 let editingIndex = null;
+let originalSchedule = null;
+
+const months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const weekdays = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const numericField = /^[0-9*/,-]+$/;
+
+function namedFieldPattern(names) {
+  const atom = `(?:[0-9]+|${names.join('|')})`;
+  const term = `(?:[*]|${atom}(?:-${atom})?)(?:/[0-9]+)?`;
+  return new RegExp(`^${term}(?:,${term})*$`, 'i');
+}
+
+const namedMonthField = namedFieldPattern(months);
+const namedWeekdayField = namedFieldPattern(weekdays);
 
 function editableSchedule(job) {
   if (job.schedule === '@reboot') return { type: 'startup' };
   const fields = job.schedule.split(/\s+/);
   if (fields.length !== 5 || fields[3] !== '*') return null;
   const number = (text, maximum) => /^\d+$/.test(text) && Number(text) <= maximum;
+  const clock = () => [fields[1], fields[0]].map(field => String(Number(field)).padStart(2, '0')).join(':');
   if (fields[2] !== '*') {
     if (!number(fields[2], 31) || Number(fields[2]) < 1 || !number(fields[0], 59) || !number(fields[1], 23) || fields[4] !== '*') return null;
-    return { type: 'monthly', monthDay: String(Number(fields[2])), time: `${fields[1].padStart(2, '0')}:${fields[0].padStart(2, '0')}` };
+    return { type: 'monthly', monthDay: String(Number(fields[2])), time: clock() };
   }
   const interval = fields[0].match(/^\*\/(1|5|10|15|20|30)$/);
   if (interval && fields[1] === '*' && fields[4] === '*') return { type: 'interval', interval: interval[1] };
   if (!number(fields[0], 59)) return null;
-  if (fields[1] === '*' && fields[4] === '*') return { type: 'hourly', minute: fields[0] };
+  if (fields[1] === '*' && fields[4] === '*') return { type: 'hourly', minute: String(Number(fields[0])) };
   if (!number(fields[1], 23)) return null;
-  const clock = `${fields[1].padStart(2, '0')}:${fields[0].padStart(2, '0')}`;
-  if (fields[4] === '*') return { type: 'daily', time: clock };
-  if (number(fields[4], 6)) return { type: 'weekly', time: clock, day: String(Number(fields[4])) };
+  if (fields[4] === '*') return { type: 'daily', time: clock() };
+  const weekday = weekdays.indexOf(fields[4].toLowerCase());
+  if (weekday >= 0) return { type: 'weekly', time: clock(), day: String(weekday) };
+  if (number(fields[4], 6)) return { type: 'weekly', time: clock(), day: String(Number(fields[4])) };
   return null;
 }
 
@@ -53,6 +69,7 @@ function clearEditing() {
     command.setCustomValidity('');
   }
   editingIndex = null;
+  originalSchedule = null;
   pendingEntry = null;
   document.querySelector('#add-heading').textContent = 'Add job';
   document.querySelector('#cancel-edit').hidden = true;
@@ -61,11 +78,16 @@ function clearEditing() {
 }
 
 function jobParts(line) {
-  const text = line.trim();
-  const special = text.match(/^(@(?:reboot|yearly|annually|monthly|weekly|daily|midnight|hourly))\s+(\S.*)$/);
-  if (special) return { schedule: special[1], command: special[2] };
-  const regular = text.match(/^([\d*/,-]+\s+[\d*/,-]+\s+[\d*/,-]+\s+[\d*/,-]+\s+[\d*/,-]+)\s+(\S.*)$/);
-  return regular ? { schedule: regular[1], command: regular[2] } : null;
+  const text = line.replace(/^[ \t]+|\r$/g, '');
+  const special = text.match(/^(@(?:reboot|yearly|annually|monthly|weekly|daily|midnight|hourly))[ \t]+([\s\S]+)$/);
+  if (special?.[2].trim()) return { schedule: special[1], command: special[2] };
+  const regular = text.match(/^([^ \t]+(?:[ \t]+[^ \t]+){4})[ \t]+([\s\S]+)$/);
+  if (!regular?.[2].trim()) return null;
+  const fields = regular[1].split(/[ \t]+/);
+  const recognized = fields.every((field, index) => numericField.test(field)
+    || (index === 3 && namedMonthField.test(field))
+    || (index === 4 && namedWeekdayField.test(field)));
+  return recognized ? { schedule: regular[1], command: regular[2] } : null;
 }
 
 function renderJobs() {
@@ -115,6 +137,7 @@ function renderJobs() {
         if (settings.time !== undefined) time.value = settings.time;
         if (settings.day !== undefined) day.value = settings.day;
         if (settings.monthDay !== undefined) monthDay.value = settings.monthDay;
+        originalSchedule = { raw: job.schedule, form: formExpression() };
         schedule.dispatchEvent(new Event('change'));
         document.querySelector('#add-heading').textContent = 'Edit job';
         document.querySelector('#cancel-edit').hidden = false;
@@ -219,27 +242,26 @@ form.addEventListener('input', () => {
   command.setCustomValidity('');
 });
 
+function formExpression() {
+  if (schedule.value === 'startup') return '@reboot';
+  if (schedule.value === 'interval') return `*/${interval.value} * * * *`;
+  if (schedule.value === 'hourly') return `${Number(minute.value)} * * * *`;
+  const [hour, minutes] = time.value.split(':').map(Number);
+  const monthly = schedule.value === 'monthly';
+  return `${minutes} ${hour} ${monthly ? Number(monthDay.value) : '*'} * ${schedule.value === 'weekly' ? day.value : '*'}`;
+}
+
 form.addEventListener('submit', (event) => {
   event.preventDefault();
-  const jobCommand = command.value.trim();
-  if (!jobCommand || /[\r\n\0]/.test(jobCommand)) {
+  const jobCommand = command.value;
+  if (!jobCommand.trim() || /[\r\n\0]/.test(jobCommand)) {
     command.setCustomValidity('Enter a command on one line.');
     command.reportValidity();
     return;
   }
   const owner = target.value === 'root' ? 'Root' : 'Current user';
-  let expression;
-  if (schedule.value === 'startup') {
-    expression = '@reboot';
-  } else if (schedule.value === 'interval') {
-    expression = `*/${interval.value} * * * *`;
-  } else if (schedule.value === 'hourly') {
-    expression = `${Number(minute.value)} * * * *`;
-  } else {
-    const [hour, minutes] = time.value.split(':').map(Number);
-    const monthly = schedule.value === 'monthly';
-    expression = `${minutes} ${hour} ${monthly ? Number(monthDay.value) : '*'} * ${schedule.value === 'weekly' ? day.value : '*'}`;
-  }
+  const formSchedule = formExpression();
+  const expression = originalSchedule?.form === formSchedule ? originalSchedule.raw : formSchedule;
   document.querySelector('#preview-heading').textContent = `${owner} — ${editingIndex === null ? 'job preview' : 'replacement preview'}`;
   document.querySelector('#preview-description').textContent = describeSchedule(expression);
   document.querySelector('#preview-entry').textContent = `${expression} ${jobCommand}`;

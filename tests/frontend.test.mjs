@@ -117,3 +117,68 @@ test('custom schedules retain their exact expression and cannot be simplified by
   assert.equal(details[1].textContent, 'Cron: 0 9 * * 1-5');
   assert.equal(p.actions(0)[0].disabled, true);
 });
+
+test('named schedule recognition and editing match the backend fixtures', async () => {
+  const fixtures = JSON.parse(fs.readFileSync(new URL('./cron-schedule-cases.json', import.meta.url), 'utf8'));
+  for (const { line, recognized, editable } of fixtures) {
+    const original = `# keep\n${line}\nSHELL=/bin/sh\n`;
+    const p = page(original);
+    await p.click('#load');
+    const [row] = p.get('#job-list').children;
+    assert.equal(row.className === 'job-row', recognized, line);
+    if (!recognized) continue;
+    assert.equal(p.actions(0)[0].disabled, !editable, line);
+    if (!editable) {
+      assert.equal(row.children[0].children[0].textContent, 'Custom cron schedule.', line);
+      const beforeConfirm = p.calls.length;
+      p.actions(0)[1].listeners.click();
+      assert.equal(p.get('#delete-entry').textContent, line);
+      assert.equal(p.calls.length, beforeConfirm);
+      await p.click('#confirm-delete');
+      assert.equal(p.calls.at(-1).name, 'delete_user_job');
+      assert.equal(p.calls.at(-1).args.lineIndex, 1);
+      assert.equal(p.get('#contents').textContent, '# keep\nSHELL=/bin/sh\n');
+    }
+  }
+});
+
+test('command-only edits retain named weekdays and a changed weekday uses the new schedule', async () => {
+  const expression = '00\t08 *  * fRi';
+  const original = `# keep\n${expression} /old\r\nSHELL=/bin/sh\n`;
+  const p = page(original);
+  await p.click('#load');
+
+  const details = p.get('#job-list').children[0].children[0].children;
+  assert.equal(details[0].textContent, 'Every Friday at 08:00.');
+  assert.equal(details[1].textContent, `Cron: ${expression}`);
+  p.actions(0)[0].listeners.click();
+  assert.equal(p.get('#day').value, '5');
+  p.get('#command').value = '/new';
+  p.preview('weekly');
+  assert.equal(p.get('#preview-entry').textContent, `${expression} /new`);
+  await p.click('#save-job');
+  assert.equal(p.calls.at(-1).name, 'edit_user_job');
+  assert.equal(p.calls.at(-1).args.entry, `${expression} /new`);
+  assert.equal(p.get('#contents').textContent, `# keep\n${expression} /new\r\nSHELL=/bin/sh\n`);
+
+  p.actions(0)[0].listeners.click();
+  p.get('#day').value = '1';
+  p.preview('weekly');
+  await p.click('#save-job');
+  assert.equal(p.calls.at(-1).args.entry, '0 8 * * 1 /new');
+});
+
+test('schedule-only edits preserve escaped trailing command spaces', async () => {
+  const command = '/usr/bin/printf sample\\ ';
+  const original = `0 9 * * MON ${command}\r\n`;
+  const p = page(original);
+  await p.click('#load');
+  p.actions(0)[0].listeners.click();
+  assert.equal(p.get('#command').value, command);
+  p.get('#day').value = '2';
+  p.preview('weekly');
+  assert.equal(p.get('#preview-entry').textContent, `0 9 * * 2 ${command}`);
+  await p.click('#save-job');
+  assert.equal(p.calls.at(-1).args.entry, `0 9 * * 2 ${command}`);
+  assert.equal(p.get('#contents').textContent, `0 9 * * 2 ${command}\r\n`);
+});
