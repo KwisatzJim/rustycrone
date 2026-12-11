@@ -10,8 +10,42 @@ use tauri::Manager;
 
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
 
+const MONTHS: [&str; 12] = [
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+];
+const WEEKDAYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+fn cron_fields(line: &str) -> impl Iterator<Item = &str> {
+    line.trim_end()
+        .split([' ', '\t'])
+        .filter(|field| !field.is_empty())
+}
+
+fn decimal(field: &str) -> bool {
+    !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn calendar_name(field: &str, names: &[&str]) -> bool {
+    names.iter().any(|name| field.eq_ignore_ascii_case(name))
+}
+
+fn named_calendar_field(field: &str, names: &[&str]) -> bool {
+    let atom = |value| decimal(value) || calendar_name(value, names);
+    field.split(',').all(|term| {
+        let range = match term.split_once('/') {
+            Some((range, step)) if decimal(step) => range,
+            Some(_) => return false,
+            None => term,
+        };
+        range == "*"
+            || range
+                .split_once('-')
+                .map_or_else(|| atom(range), |(start, end)| atom(start) && atom(end))
+    })
+}
+
 fn is_job(line: &str) -> bool {
-    let fields: Vec<_> = line.split_whitespace().collect();
+    let fields: Vec<_> = cron_fields(line).take(6).collect();
     if fields.first().is_some_and(|field| {
         [
             "@reboot",
@@ -27,12 +61,14 @@ fn is_job(line: &str) -> bool {
     }) {
         return fields.len() >= 2;
     }
-    fields.len() >= 6
-        && fields[..5].iter().all(|field| {
-            !field.is_empty()
-                && field
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || "*/,-".contains(c))
+    fields.len() == 6
+        && fields[..5].iter().enumerate().all(|(index, field)| {
+            let numeric = field
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || b"*/,-".contains(&byte));
+            numeric
+                || (index == 3 && named_calendar_field(field, &MONTHS))
+                || (index == 4 && named_calendar_field(field, &WEEKDAYS))
         })
 }
 
@@ -54,6 +90,13 @@ fn remove_job(current: &str, line_index: usize) -> Result<String, String> {
 }
 
 fn replace_job(current: &str, line_index: usize, entry: &str) -> Result<String, String> {
+    let original = current
+        .split_inclusive('\n')
+        .nth(line_index)
+        .ok_or("The selected job no longer exists. Reload your crontab.")?;
+    if validate_form_entry(original.trim_end_matches(['\r', '\n'])).is_err() {
+        return Err("Only schedules supported by the form can be edited.".into());
+    }
     let without_job = remove_job(current, line_index)?;
     // Reuse schedule validation and check duplicates against every other job.
     append_job(&without_job, entry)?;
@@ -71,28 +114,28 @@ fn replace_job(current: &str, line_index: usize, entry: &str) -> Result<String, 
         .collect())
 }
 
-fn append_job(current: &str, entry: &str) -> Result<String, String> {
+fn validate_form_entry(entry: &str) -> Result<(), String> {
     if entry.contains(['\r', '\n', '\0']) {
         return Err("A job must be a single line.".into());
     }
-    if let Some(command) = entry.strip_prefix("@reboot ") {
-        if command.trim().is_empty() {
+    let fields: Vec<_> = cron_fields(entry).take(6).collect();
+    if fields.first() == Some(&"@reboot") {
+        if fields.len() < 2 {
             return Err("Enter a command for the startup job.".into());
         }
     } else {
-        let fields: Vec<_> = entry.splitn(6, ' ').collect();
-        if fields.len() != 6 || fields[5].trim().is_empty() {
+        if fields.len() != 6 {
             return Err("Preview a complete schedule and command before saving.".into());
         }
-        let interval = fields[0]
-            .strip_prefix("*/")
-            .and_then(|value| value.parse::<u8>().ok());
-        let minute_interval = interval.is_some_and(|n| [1, 5, 10, 15, 20, 30].contains(&n));
+        let minute_interval =
+            matches!(fields[0], "*/1" | "*/5" | "*/10" | "*/15" | "*/20" | "*/30");
         for (index, (field, maximum)) in fields[..5].iter().zip([59, 23, 31, 12, 6]).enumerate() {
-            if index == 0 && minute_interval {
+            if (index == 0 && minute_interval) || (index == 4 && calendar_name(field, &WEEKDAYS)) {
                 continue;
             }
-            if *field != "*" && !field.parse::<u8>().is_ok_and(|n| n <= maximum) {
+            if *field != "*"
+                && (!decimal(field) || !field.parse::<u8>().is_ok_and(|n| n <= maximum))
+            {
                 return Err("The schedule contains an invalid field.".into());
             }
         }
@@ -112,6 +155,11 @@ fn append_job(current: &str, entry: &str) -> Result<String, String> {
             );
         }
     }
+    Ok(())
+}
+
+fn append_job(current: &str, entry: &str) -> Result<String, String> {
+    validate_form_entry(entry)?;
     if current.lines().any(|line| line.trim() == entry.trim()) {
         return Err("This exact job already exists in your crontab.".into());
     }
@@ -366,6 +414,53 @@ fn main() {
 mod tests {
     use super::{append_job, remove_job, replace_job};
 
+    #[derive(serde::Deserialize)]
+    struct ScheduleCase {
+        line: String,
+        recognized: bool,
+        editable: bool,
+    }
+
+    #[test]
+    fn shares_named_schedule_recognition_with_frontend() {
+        let cases: Vec<ScheduleCase> =
+            serde_json::from_str(include_str!("../../tests/cron-schedule-cases.json")).unwrap();
+        for case in cases {
+            let line = &case.line;
+            let current = format!("# keep\n{line}\nSHELL=/bin/sh\n");
+            match remove_job(&current, 1) {
+                Ok(remaining) => {
+                    assert!(case.recognized, "{line}");
+                    assert_eq!(remaining, "# keep\nSHELL=/bin/sh\n");
+                }
+                Err(_) => assert!(!case.recognized, "{line}"),
+            }
+            assert_eq!(
+                replace_job(&current, 1, "0 12 * * * /usr/bin/true").is_ok(),
+                case.editable,
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn preserves_a_named_weekday_and_its_spacing_when_replacing_command() {
+        let original = "# Keep\n00\t08 *  * fRi /old\r\nSHELL=/bin/sh\n";
+        let entry = "00\t08 *  * fRi /new";
+        assert_eq!(
+            replace_job(original, 1, entry).unwrap(),
+            "# Keep\n00\t08 *  * fRi /new\r\nSHELL=/bin/sh\n",
+        );
+        for entry in [
+            "0 8 * JAN * /bad",
+            "0 8 * * MON-FRI /bad",
+            "0 8 * * MONDAY /bad",
+        ] {
+            assert!(append_job("", entry).is_err(), "{entry}");
+        }
+        assert!(replace_job("0 8 * * MON-FRI /old\n", 0, "0 8 * * 1 /new").is_err());
+    }
+
     #[test]
     fn supports_startup_jobs_with_existing_backup_and_edit_rules() {
         let entry = "@reboot /usr/bin/true";
@@ -431,6 +526,8 @@ mod tests {
         for entry in [
             "*/0 * * * * /bad",
             "*/7 * * * * /bad",
+            "*/05 * * * * /bad",
+            "*/+5 * * * * /bad",
             "*/60 * * * * /bad",
             "*/15 9 * * * /bad",
             "*/15 * * * 1 /bad",
