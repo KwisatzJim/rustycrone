@@ -2,7 +2,7 @@
 
 A desktop GUI for managing user and root crontabs on macOS and Linux, built with Rust and Tauri 2.
 
-Download the Developer ID–signed and Apple-notarized macOS Apple silicon DMG/ZIP or Ubuntu 26.04 amd64 installer from [GitHub Releases](https://github.com/KwisatzJim/rustycrone/releases).
+Download the Developer ID–signed and Apple-notarized macOS Apple silicon DMG/ZIP or Ubuntu amd64 installer from [GitHub Releases](https://github.com/KwisatzJim/rustycrone/releases).
 
 ![RustyCrone icon](src-tauri/icons/128x128.png)
 
@@ -79,7 +79,7 @@ On Ubuntu:
 npm run build:deb
 ```
 
-The installer is created under `src-tauri/target/release/bundle/deb/`. Install the generated file using `sudo apt install ./RustyCrone_0.1.0_amd64.deb`. It includes the application-menu entry and icons and declares cron, pkexec, and desktop-library dependencies. Building does not install anything or change schedules. The tested package was built on Ubuntu 26.04.1 LTS; older distributions are not validated.
+The installer is created under `src-tauri/target/release/bundle/deb/`. Install the generated file using `sudo apt install ./RustyCrone_0.2.0_amd64.deb`. It includes the application-menu entry and icons and declares cron, pkexec, and desktop-library dependencies. Building does not install anything or change schedules. The 0.2.0 preview package is built on Ubuntu 24.04. The earlier 0.1.0 installer was tested on Ubuntu 26.04.1 LTS.
 
 Node and npm are not required to run either packaged app. Installers and SHA-256 checksums are distributed through GitHub Releases; generated files remain outside the source history.
 

@@ -36,3 +36,22 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build:check
+      - name: Build and inspect preview installer
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux'
+        run: |
+          npm run build:deb
+          package=(src-tauri/target/release/bundle/deb/*.deb)
+          test "${#package[@]}" -eq 1
+          test "$(dpkg-deb -f "$package" Version)" = "$(node -p "require('./package.json').version")"
+          test "$(dpkg-deb -f "$package" Architecture)" = amd64
+          dpkg-deb -I "$package"
+          dpkg-deb -x "$package" "$RUNNER_TEMP/inspect"
+          test -x "$RUNNER_TEMP/inspect/usr/bin/rustycrone"
+          cmp LICENSE "$RUNNER_TEMP/inspect/usr/share/doc/rusty-crone/copyright"
+          apt-get --simulate install "./$package"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux'
+        with:
+          name: rustycrone-linux
+          path: src-tauri/target/release/bundle/deb/*.deb
+          if-no-files-found: error
